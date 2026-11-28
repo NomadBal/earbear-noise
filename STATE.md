@@ -11,6 +11,7 @@ Labels: [V] verified from repo files/output · [U] from the author or memory, no
 ## What it is
 Portable, fully offline ambient-noise generator for Windows: 10-band real-time spectral noise with optional layers.
 Tray, media keys, sleep timer, chimes, WAV/MP3 export. License GPL-3.0-or-later [V]
+Author intent: never monetized. This is an intent, not a term of the license [U]
 
 ## Architecture
 - `earbear.py`: the whole program (engine, tkinter UI, tray, ducking, hotkey, config) [V]
@@ -61,7 +62,6 @@ Tray, media keys, sleep timer, chimes, WAV/MP3 export. License GPL-3.0-or-later 
 - Log capped at 1 MB [V]. Presets: max 10, names max 16 chars [V]
 - Ducking only for browsers/players (`DUCK_APPS`), after 0.9 s of sound, released after 4 s of silence [V]; games caused distracting pumping [U]
 - Renamed Noise → EarBear and differentiated from myNoise to avoid legal overlap [U]
-- GPL-3.0: others must not monetize it [U]
 - Out of scope: Pomodoro, per-device volume, pause on lock, preset search, settings importer, animated window resize [U]
 
 ## Open tasks
