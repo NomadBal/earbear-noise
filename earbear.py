@@ -46,6 +46,12 @@ THEMES = {   # neutral Windows 11 greys with the system blue as accent
 }
 
 
+# The colour names below are given their real values by apply_theme(); they are declared here so that a misspelled name is
+# caught by linters and the reader can see where they come from.
+ACC = BG = BTN = BTN_RING = CHIP = DIM = FG = ICON = ICON_ON = KNOB = KNOB_RING = LINE = PANEL = PANEL_HI = RED = ''
+TICK_COL = TIP_BG = TIP_FG = TOAST_ERR = TOAST_INFO = TOAST_WARN = TRACK = TXT = THEME_NAME = ''
+
+
 def apply_theme(name):
     globals().update(THEMES[name])
     globals()['THEME_NAME'] = name
@@ -2959,7 +2965,6 @@ class App:
         return [(l, (lambda v=v: setter(v)), 'sel' if cur == v else 'norm') for l, v in options]
 
     def row(self, y, label, options, cur, setter, x=None, w=None, compact=False):
-        px = self.px
         return self.chips(self.bx if x is None else x, y, self.bw if w is None else w,
                           [(label, None, 'label')] + self.opts(options, cur, setter), compact)
 
@@ -3016,7 +3021,7 @@ class App:
         self.draw_pc()
 
     def draw_main(self):
-        c, px = self.c, self.px
+        c = self.c
         if self.tip and self.tip[0] is c:
             self.tip = None
         c.delete('all')
