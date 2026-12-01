@@ -1616,16 +1616,16 @@ class App:
                 w = line.strip()
                 if w in ('play', 'pause'):
                     self.cmds.put(('smtc', w))
-        except Exception:
-            pass
+        except Exception as ex:
+            LOG.dbg('smtc reader: %s' % ex)
 
     def smtc_send(self, msg):
         try:
             if self.smtc and self.smtc.poll() is None:
                 self.smtc.stdin.write(msg + '\n')
                 self.smtc.stdin.flush()
-        except Exception:
-            pass
+        except Exception as ex:
+            LOG.dbg('smtc send: %s' % ex)
 
     def set_hotkey(self, key, save=True):
         """Registers Ctrl+Alt+<key> for the whole system ('' = none). The hotkey lives in a thread of its own."""
