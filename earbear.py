@@ -140,6 +140,50 @@ WIND_PART, WIND_MIN = 0.2, 30 * 60   # sleep wind-down: the last 20% of the time
 HOTKEYS = {'N': 0x4E, 'P': 0x50, 'SPACE': 0x20}   # Ctrl+Alt+<key> toggles play/pause from anywhere
 
 
+# ---------- pure helpers of the 60 ms tick (no state, no interface: covered by tests/test_tick_logic.py) ----------
+def wind_gain(now, timer_end, timer_len, wind_on):
+    """Level factor of the sleep wind-down: 1.0 until the last WIND_PART of a long timer, then a smooth fall to 0."""
+    if wind_on and timer_end and timer_len > WIND_MIN:
+        f = min(1.0, max(0.0, (timer_end - now) / (WIND_PART * timer_len)))
+        return f * f                                    # level falls evenly to the ear over the last fifth
+    return 1.0
+
+
+def tape_step(mode, tape, dt, now, t_alt):
+    """New tape-speed offset (-1..1) for 'slower', 'faster' or 'alt' (a slow sine, one turn a minute); else unchanged."""
+    if mode == 'slower':
+        return max(-1.0, tape - 0.02 * dt)
+    if mode == 'faster':
+        return min(1.0, tape + 0.02 * dt)
+    if mode == 'alt':
+        return 0.8 * math.sin(2 * math.pi * (now - t_alt) / 60)
+    return tape
+
+
+def glide_levels(g, now):
+    """Band levels part-way through a preset glide g (keys t0, dur, old, new) and the progress u (0..1, smoothstep inside)."""
+    u = min(1.0, (now - g['t0']) / g['dur'])
+    k = u * u * (3 - 2 * u)
+    return [o + (n - o) * k for o, n in zip(g['old'], g['new'])], u
+
+
+def wave_mod(now, t_start, speed, depth):
+    """Per-band level modulation of the 'wave' animation: a bump of width ~1.6 bands sweeping across the 10 bands."""
+    p = 4.5 + 4.5 * math.sin(2 * math.pi * (now - t_start) * speed / 40)
+    return [depth * math.exp(-((i - p) ** 2) / 2.6) for i in range(10)]
+
+
+def dips_mod(now, dips):
+    """Per-band modulation of the pulse animation and the dips still running. Each dip is (band, t0, length, strength)."""
+    mod, keep = [0.0] * 10, []
+    for i, t0, T, s in dips:
+        u = (now - t0) / T
+        if u < 1:
+            mod[i] += s * math.sin(math.pi * u) ** 2
+            keep.append((i, t0, T, s))
+    return mod, keep
+
+
 def preset_color(name):
     if name == 'White' and THEME_NAME == 'light':
         return '#8c99ae'
@@ -2419,25 +2463,45 @@ class App:
         if self.cfg_dirty and now - self.cfg_t > 60:
             self.flush_config()
         dt, self.last = now - self.last, now
-        a = self.anim
+        self.drain_cmds()
+        self.sync_smtc_state()
+        self.tick_timer(now)
+        self.tick_cue(dt)
+        self.tape = tape_step(self.tape_mode, self.tape, dt, now, self.t_alt)
+        self.tick_cycle(now, dt)
+        self.tick_glide(now)
+        self.tick_animation(now)
+        self.tick_messages(now)
+        self.apply_awake()
+        self.sync()
+        self.redraw_if_needed()
+
+    def drain_cmds(self):
+        """Runs every command queued by the other threads (hotkeys, media keys, tray)."""
         try:
             while True:
                 self.handle(*self.cmds.get_nowait())
         except queue.Empty:
             pass
+
+    def sync_smtc_state(self):
+        """Tells the media helper when play/pause changed."""
         if self.playing != self._sent:
             self._sent = self.playing
             self.smtc_send('playing' if self.playing else 'paused')
+
+    def tick_timer(self, now):
+        """Sleep timer: remembers its length, computes the wind-down level and stops playback at the end."""
         if self.timer_end != self.te_seen:                 # the timer was started, extended or retyped: its length from now
             self.te_seen = self.timer_end
             self.timer_len = (self.timer_end - now) if self.timer_end else 0.0
-        self.wind = 1.0
-        if self.wind_on and self.timer_end and self.timer_len > WIND_MIN:
-            f = min(1.0, max(0.0, (self.timer_end - now) / (WIND_PART * self.timer_len)))
-            self.wind = f * f                               # level falls evenly to the ear over the last fifth
+        self.wind = wind_gain(now, self.timer_end, self.timer_len, self.wind_on)
         if self.timer_end and now >= self.timer_end:
             self.timer_end = None
             self.set_play(False)
+
+    def tick_cue(self, dt):
+        """Awareness chime: counts playing time and asks the engine for a cue every cue_every minutes."""
         if self.cue_on and self.playing:
             self.cue_acc += dt
             if self.cue_acc >= self.cue_every * 60:
@@ -2446,49 +2510,45 @@ class App:
                     self.eng.cue_req = True
             if self.ext and self.advx and 'Awareness' in self.open and int(self.cue_acc) != getattr(self, '_cq', -1):
                 self._cq, self.dirty = int(self.cue_acc), True
-        if self.tape_mode == 'slower':
-            self.tape = max(-1.0, self.tape - 0.02 * dt)
-        elif self.tape_mode == 'faster':
-            self.tape = min(1.0, self.tape + 0.02 * dt)
-        elif self.tape_mode == 'alt':
-            self.tape = 0.8 * math.sin(2 * math.pi * (now - self.t_alt) / 60)
+
+    def tick_cycle(self, now, dt):
+        """Preset cycling: moves to the next preset when due; paused time does not count."""
         if self.cycle:
             if self.playing and not self.glide:
                 if now >= self.cycle_next:
                     self.next_cycle(now)
             elif not self.playing:
-                self.cycle_next += dt          # paused time does not count
+                self.cycle_next += dt
+
+    def tick_glide(self, now):
+        """Moves the band levels along a running preset glide and finishes it when the time is up."""
         g = self.glide
         if g:
-            u = min(1.0, (now - g['t0']) / g['dur'])
-            k = u * u * (3 - 2 * u)
-            self.db = [o + (n - o) * k for o, n in zip(g['old'], g['new'])]
+            self.db, u = glide_levels(g, now)
             self.retrim()
             self.dirty_main = True
             if u >= 1.0:
                 self.cur_preset, self.glide = g['name'], None
                 self.save()
                 self.dirty = True
-        animating = a['on'] and self.playing
-        if animating:
-            mod = [0.0] * 10
+
+    def tick_animation(self, now):
+        """Level animation ('wave' or 'pulse'); when it stops the modulation is cleared once."""
+        a = self.anim
+        if a['on'] and self.playing:
             if a['pattern'] == 'wave':
-                p = 4.5 + 4.5 * math.sin(2 * math.pi * (now - self.t_start) * a['speed'] / 40)
-                mod = [a['depth'] * math.exp(-((i - p) ** 2) / 2.6) for i in range(10)]
+                mod = wave_mod(now, self.t_start, a['speed'], a['depth'])
             else:
                 if now >= self.next_pulse:
                     self.pulse(now)
-                keep = []
-                for i, t0, T, s in self.dips:
-                    u = (now - t0) / T
-                    if u < 1:
-                        mod[i] += s * math.sin(math.pi * u) ** 2
-                        keep.append((i, t0, T, s))
-                self.dips = keep
+                mod, self.dips = dips_mod(now, self.dips)
             self.mod = mod
             self.dirty_main = True
         elif any(self.mod):
             self.mod, self.dips, self.dirty_main = [0.0] * 10, [], True
+
+    def tick_messages(self, now):
+        """Expires the timed message and the status toast, and flags a redraw when the timer label changes."""
         if self.tmsg and now > self.tmsg[3]:
             self.tmsg, self.dirty = None, True
         if self.status and now > self.status_t:
@@ -2498,8 +2558,8 @@ class App:
             self.toast_loop()
         if self.timer_end and int(self.timer_end - now) != getattr(self, '_tm', -1):
             self._tm, self.dirty = int(self.timer_end - now), True
-        self.apply_awake()
-        self.sync()
+
+    def redraw_if_needed(self):
         if not self.hidden:
             if self.dirty:
                 self.dirty = self.dirty_main = False
