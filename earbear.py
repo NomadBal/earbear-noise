@@ -23,7 +23,7 @@ except Exception:               # a module missing from the bundle must never ma
         print(_tb.format_exc())
     raise SystemExit(1)
 
-VERSION = '0.14.3.0-rc1'
+VERSION = '0.14.3.0-rc2'
 F = [32, 63, 125, 250, 500, 1000, 2000, 4000, 8000, 16000]   # band centre frequencies (Hz)
 LF = np.log2(F)
 MIN, OFF = -60.0, -90.0          # slider floor; MIN means "band off" (OFF dB internally)
@@ -188,6 +188,23 @@ def dips_mod(now, dips):
             mod[i] += s * math.sin(math.pi * u) ** 2
             keep.append((i, t0, T, s))
     return mod, keep
+
+
+def level_slew(playing, fade_on, slow, rising, vol):
+    """Share of the distance to the target level covered in one block. Rises are always gradual (and take about 6 s above
+    the protection threshold WARN); falls are softer than rises are slow; paused, the level fades out."""
+    if playing:
+        a = (0.05 if slow else 0.15) if rising else 0.12
+        if vol > WARN and rising:
+            a = 0.0164
+        return a
+    return 0.06 if fade_on else 0.3
+
+
+def duck_step(dcur, chime, duck_media):
+    """Next ducking gain: other sound or a chime asks for half the volume; it returns to full level more gently."""
+    dt = 0.5 if (chime or duck_media) else 1.0
+    return dcur + (dt - dcur) * ((0.5 if chime else 0.15) if dt < dcur else 0.1)
 
 
 def preset_color(name):
@@ -600,7 +617,9 @@ class Engine:
         """Last stage before the output: mutes a broken block and caps loudness at SAFE_RMS times `level`.
 
         Presets and scenes stay below 1.7x, so the cap only acts on extreme layer settings or a computation gone wrong.
-        A sudden jump is cut at once; recovery takes about a second, gliding inside each block to avoid clicks."""
+        A jump of more than twice the cap is cut at once. Between one and two times the cap the gain glides from its old value
+        to the needed one inside the block (no click), so that single block can stay above the cap by up to 1.53x (+3.7 dB).
+        Recovery takes about a second, gliding inside each block."""
         if not np.isfinite(h).all():
             h = np.zeros_like(h)
         r = math.sqrt(float(np.mean(h * h)))
@@ -616,44 +635,41 @@ class Engine:
         """Producer thread: keeps ~0.25 s of audio buffered so the audio callback does no computation."""
         while self.run:
             try:
-                if len(self.fifo) >= self.depth:
-                    time.sleep(0.02)                                    # a block lasts 43 ms and six are queued: half the wake-ups
-                    continue
-                mt = RMS_MAX * self.vol ** 2 * self.trim * self.wind if self.playing else 0.0
-                if mt == 0 and self.mcur < 1e-5:
-                    self.mcur = 0.0
-                    self.cur[:] = self.target
-                    self.fifo.clear()
-                    time.sleep(0.08)                                    # silent and paused: wake rarely
-                    continue
-                self.cur += (self.target - self.cur) * (0.08 if time.monotonic() < self.slew_until else 0.35)   # a new preset glides in instead of jumping
-                if self.playing:   # rises are always gradual; falls are softer than rises are slow
-                    slow = self.fade_on or time.monotonic() < self.safe_until
-                    a = (0.05 if slow else 0.15) if mt > self.mcur else 0.12
-                    if self.vol > WARN and mt > self.mcur:
-                        a = 0.0164                                      # above the protection threshold every rise takes about 6 s
-                else:              # paused: fade out
-                    a = 0.06 if self.fade_on else 0.3
-                mn = self.mcur + (mt - self.mcur) * a
-                chime = self.chiming()
-                dt = 0.5 if (chime or self.duck_media) else 1.0         # other sound or a chime: half the volume
-                dn = self.dcur + (dt - self.dcur) * ((0.5 if chime else 0.15) if dt < self.dcur else 0.1)
-                ramp = np.linspace(self.mcur, mn, H, endpoint=False)[:, None]
-                with self.lock:
-                    h = self.hop(self.cur, self.tape, self.width)
-                h = h * ramp * np.linspace(self.dcur, dn, H, endpoint=False)[:, None]
-                cue = self._cue_block()
-                if cue is not None:
-                    h = h + cue * ramp                                  # the chime itself is not ducked
-                h = self.safe(h, max(self.mcur, mn) / max(self.trim, 0.05))     # the level the noise itself has after trimming
-                self.mcur, self.dcur = mn, dn
-                self.fifo.append(np.tanh(h).astype(np.float32))
+                self.produce_step()
             except Exception:
                 if time.monotonic() - self.err_t > 60:                       # a persistent error is logged once a minute, not 10 times a second
                     self.err_t = time.monotonic()
                     LOG.exc('engine producer')
                 self.fifo.clear()                                       # and nothing half-computed is played
                 time.sleep(0.1)
+
+    def produce_step(self):
+        """One round of the producer: queues one block, or waits when no block is needed."""
+        if len(self.fifo) >= self.depth:
+            time.sleep(0.02)                                    # a block lasts 43 ms and six are queued: half the wake-ups
+            return
+        mt = RMS_MAX * self.vol ** 2 * self.trim * self.wind if self.playing else 0.0
+        if mt == 0 and self.mcur < 1e-5:
+            self.mcur = 0.0
+            self.cur[:] = self.target
+            self.fifo.clear()
+            time.sleep(0.08)                                    # silent and paused: wake rarely
+            return
+        self.cur += (self.target - self.cur) * (0.08 if time.monotonic() < self.slew_until else 0.35)   # a new preset glides in instead of jumping
+        slow = self.fade_on or time.monotonic() < self.safe_until
+        mn = self.mcur + (mt - self.mcur) * level_slew(self.playing, self.fade_on, slow, mt > self.mcur, self.vol)
+        chime = self.chiming()
+        dn = duck_step(self.dcur, chime, self.duck_media)
+        ramp = np.linspace(self.mcur, mn, H, endpoint=False)[:, None]
+        with self.lock:
+            h = self.hop(self.cur, self.tape, self.width)
+        h = h * ramp * np.linspace(self.dcur, dn, H, endpoint=False)[:, None]
+        cue = self._cue_block()
+        if cue is not None:
+            h = h + cue * ramp                                  # the chime itself is not ducked
+        h = self.safe(h, max(self.mcur, mn) / max(self.trim, 0.05))     # the level the noise itself has after trimming
+        self.mcur, self.dcur = mn, dn
+        self.fifo.append(np.tanh(h).astype(np.float32))
 
     def callback(self, out, frames, t, status):
         i = 0
