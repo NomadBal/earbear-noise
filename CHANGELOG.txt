@@ -1,8 +1,17 @@
 EARBEAR - CHANGELOG
 ===================
 
-0.14.3.0-rc1  (2026-12-01, release candidate, not yet tested on Windows)
-------------------------------------------------------------------------
+0.14.3.0-rc2  (2026-12-01, release candidate)
+---------------------------------------------
+Added
+- Automated tests for the audio engine: volume law, gradual rises above the protection threshold, fade-out on pause, loudness limiter.
+Changed
+- Internal: the audio producer is split into small steps and its level and ducking rules are separate, tested functions. The produced audio is bit for bit the same in all tested situations.
+- Errors of the media-key helper are written to the log instead of being ignored.
+- Internal: the colour names of the theme are declared at module level, two unused variables removed.
+
+0.14.3.0-rc1  (2026-12-01, release candidate)
+---------------------------------------------
 Changed
 - Internal: the 60 ms update step is split into smaller parts and its calculations (sleep fade-out, tape speed, preset glide, wave and pulse animation) are covered by automated tests. Behavior unchanged.
 
