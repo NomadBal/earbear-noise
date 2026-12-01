@@ -23,7 +23,7 @@ except Exception:               # a module missing from the bundle must never ma
         print(_tb.format_exc())
     raise SystemExit(1)
 
-VERSION = '0.14.2.0'
+VERSION = '0.14.3.0-rc1'
 F = [32, 63, 125, 250, 500, 1000, 2000, 4000, 8000, 16000]   # band centre frequencies (Hz)
 LF = np.log2(F)
 MIN, OFF = -60.0, -90.0          # slider floor; MIN means "band off" (OFF dB internally)

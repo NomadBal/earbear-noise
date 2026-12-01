@@ -1,6 +1,11 @@
 EARBEAR - CHANGELOG
 ===================
 
+0.14.3.0-rc1  (2026-12-01, release candidate, not yet tested on Windows)
+------------------------------------------------------------------------
+Changed
+- Internal: the 60 ms update step is split into smaller parts and its calculations (sleep fade-out, tape speed, preset glide, wave and pulse animation) are covered by automated tests. Behavior unchanged.
+
 0.14.2.0  (2026-11-24)
 ----------------------
 Changed
